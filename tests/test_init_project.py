@@ -68,9 +68,19 @@ class InitProjectTests(unittest.TestCase):
 
             agents_text = (target / "AGENTS.md").read_text(encoding="utf-8")
             self.assertLessEqual(len(agents_text.splitlines()), 80)
+            self.assertIn("## 研发工作流（OpenSpec 单主线）", agents_text)
             self.assertIn("## 开发约定（oil-dev）", agents_text)
             self.assertIn("`pytest tests/ -q`", agents_text)
             self.assertIn("只读源文件，禁止修改原图", agents_text)
+            self.assertNotIn("`oil-explore`", agents_text)
+            self.assertNotIn("`oil-plan`", agents_text)
+
+            readme_text = (target / "README.md").read_text(encoding="utf-8")
+            self.assertIn("## 目录地图（什么放哪里）", readme_text)
+            self.assertIn("是否上传 GitHub", readme_text)
+            self.assertIn("## 新手开发 SOP", readme_text)
+            self.assertIn("上传 GitHub 前 30 秒自检", readme_text)
+            self.assertIn("| `src/` |", readme_text)
 
             cfg_text = (target / "openspec" / "config.yaml").read_text(encoding="utf-8")
             self.assertIn("Language: zh", cfg_text)

@@ -96,6 +96,23 @@ def build_directory_map(target: Path, mode: str, layout: str) -> str:
     return "\n".join(lines)
 
 
+def build_readme_directory_table(target: Path, mode: str, layout: str) -> str:
+    rows: List[str] = []
+    if mode == "adopt" and target.exists():
+        for dirname, desc in KNOWN_CODE_DIRS:
+            if (target / dirname).is_dir():
+                rows.append(f"| `{dirname}/` | {desc} | 是 |")
+        if not rows:
+            rows.append("| 现有源码目录 | 沿用当前仓库既有源码布局 | 是 |")
+    elif layout == "monorepo":
+        rows.append("| `apps/` | 各独立端应用源码（如 `web/`、`api/`、`mobile/`） | 是 |")
+        rows.append("| `packages/` | 多端共享模块（有实际复用需求时再新建） | 是 |")
+    else:
+        rows.append("| `src/` | 核心源码（若使用框架脚手架，沿用其原生目录） | 是 |")
+        rows.append("| `tests/` | 自动化测试 | 是 |")
+    return "\n".join(rows)
+
+
 def format_guardrails(guardrails: List[str]) -> str:
     cleaned = [item.strip() for item in guardrails if item and item.strip()]
     if not cleaned:
@@ -187,11 +204,13 @@ def plan_and_execute(args: argparse.Namespace) -> Tuple[int, Dict[str, object]]:
         else "single（单端应用，默认 src/ 与 tests/ 或沿用框架原生目录）"
     )
     directory_map = build_directory_map(target, args.mode, args.layout)
+    readme_directory_table = build_readme_directory_table(target, args.mode, args.layout)
 
     values = {
         "PROJECT_NAME": args.name.strip(),
         "PROJECT_SUMMARY": (args.summary or "待补充一句话项目目标。").strip(),
         "DIRECTORY_MAP": directory_map,
+        "README_DIRECTORY_TABLE": readme_directory_table,
         "BUSINESS_GUARDRAILS": format_guardrails(args.guardrail or []),
         "RUN_CMD": (args.run_cmd or "<待补充运行命令>").strip(),
         "QUICK_TEST": format_inline_code(args.quick_test, "<待补充秒级局部快测命令>"),

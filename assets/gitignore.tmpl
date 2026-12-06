@@ -1,7 +1,11 @@
-# Process artifacts (local only, clean after each task)
+# Process & temp artifacts (local only, clean after each task)
 .tmp/
+.cache/
 *.tmp
 *.log
+*.bak
+*.orig
+*.pid
 
 # OS & editor files
 .DS_Store
@@ -27,6 +31,7 @@ out/
 .next/
 coverage/
 __pycache__/
+*.py[cod]
 .pytest_cache/
 .mypy_cache/
 .venv/
