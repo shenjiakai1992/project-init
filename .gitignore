@@ -1,0 +1,26 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp
+*.swo
+
+# Python cache & local artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+
+# Temp & secrets
+.tmp/
+*.tmp
+*.log
+.env
+.env.*
+!.env.example
+*.pem
+*.key
