@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only project structure & GitHub hygiene auditor (Python 3.9+ stdlib only)."""
+"""Read-only workspace & GitHub hygiene auditor (supports two-layer workspace & single repo)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,10 @@ import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-CRITICAL_GITIGNORE_RULES = [".tmp/", ".DS_Store", ".env"]
+CRITICAL_GITIGNORE_RULES = [".tmp/", "openspec/changes/", ".DS_Store", ".env"]
 
 GOVERNANCE_DIRS = {".git", ".github", ".tmp", "openspec"}
+WORKSPACE_EXPECTED_DIRS = {"01-docs", "02-tasks", "03-repo", "04-worktrees"}
 CODE_DIRS = {
     "src", "Sources", "app", "apps", "packages", "lib", "pkg", "cmd",
     "internal", "client", "server", "backend", "frontend", "web", "mobile",
@@ -138,11 +139,7 @@ def run_git_bytes(target: Path, args: List[str]) -> Tuple[int, bytes]:
     git_bin = shutil.which("git")
     if not git_bin:
         return 127, b""
-    proc = subprocess.run(
-        [git_bin, "-C", str(target), *args],
-        capture_output=True,
-        check=False,
-    )
+    proc = subprocess.run([git_bin, "-C", str(target), *args], capture_output=True, check=False)
     return proc.returncode, proc.stdout
 
 
@@ -164,7 +161,6 @@ def walk_non_git_files(target: Path, max_files: int = 2000) -> List[str]:
     collected: List[str] = []
     for root, dirs, files in os.walk(target):
         rel_root = Path(root).relative_to(target)
-        # Keep top-level build/dep dirs visible as single entries instead of recursing into thousands of files
         dirs[:] = [d for d in sorted(dirs) if d != ".git" and d not in BUILD_OR_DEP_DIRS]
         for fname in sorted(files):
             rel = str((rel_root / fname) if str(rel_root) != "." else Path(fname))
@@ -174,14 +170,48 @@ def walk_non_git_files(target: Path, max_files: int = 2000) -> List[str]:
     return collected
 
 
-def audit_governance(target: Path) -> Dict[str, object]:
-    agents_path = target / "AGENTS.md"
-    readme_path = target / "README.md"
-    gitignore_path = target / ".gitignore"
-    openspec_cfg = target / "openspec" / "config.yaml"
-    openspec_specs = target / "openspec" / "specs"
-    tmp_dir = target / ".tmp"
-    has_git = (target / ".git").exists()
+def audit_workspace_outer(workspace: Path) -> Dict[str, object]:
+    required_files = [
+        "README.md",
+        "AGENTS.md",
+        "01-docs/00-目录说明与协作手册.md",
+        "01-docs/01-项目待办.md",
+        "02-tasks/00-任务使用说明.md",
+        "02-tasks/01-任务看板.md",
+    ]
+    required_dirs = ["01-docs", "02-tasks", "03-repo", "04-worktrees"]
+    missing: List[str] = []
+    for d in required_dirs:
+        if not (workspace / d).is_dir():
+            missing.append(d + "/")
+    for f in required_files:
+        if not (workspace / f).is_file():
+            missing.append(f)
+
+    outer_agents = workspace / "AGENTS.md"
+    outer_lines = len(outer_agents.read_text(encoding="utf-8", errors="replace").splitlines()) if outer_agents.is_file() else None
+    unexpected_entries: List[str] = []
+    for item in sorted(workspace.iterdir(), key=lambda p: p.name.lower()):
+        if item.name in {".DS_Store", "Thumbs.db", "README.md", "AGENTS.md"} or item.name in WORKSPACE_EXPECTED_DIRS:
+            continue
+        unexpected_entries.append(item.name + ("/" if item.is_dir() else ""))
+
+    return {
+        "missing_workspace_items": missing,
+        "outer_agents_lines": outer_lines,
+        "outer_agents_over_limit": bool(outer_lines is not None and outer_lines > 80),
+        "unexpected_outer_entries": unexpected_entries,
+    }
+
+
+def audit_governance(repo_dir: Path) -> Dict[str, object]:
+    agents_path = repo_dir / "AGENTS.md"
+    readme_path = repo_dir / "README.md"
+    gitignore_path = repo_dir / ".gitignore"
+    openspec_cfg = repo_dir / "openspec" / "config.yaml"
+    openspec_specs = repo_dir / "openspec" / "specs"
+    tmp_dir = repo_dir / ".tmp"
+    has_git = (repo_dir / ".git").exists()
 
     agents_lines: Optional[int] = None
     if agents_path.is_file():
@@ -225,13 +255,13 @@ def audit_governance(target: Path) -> Dict[str, object]:
     }
 
 
-def audit_root(target: Path) -> Dict[str, object]:
+def audit_root(repo_dir: Path) -> Dict[str, object]:
     top_dirs: List[Dict[str, object]] = []
     suspect_archive_dirs: List[str] = []
     build_or_dep_dirs: List[str] = []
     loose_files: List[Dict[str, str]] = []
 
-    for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
+    for item in sorted(repo_dir.iterdir(), key=lambda p: p.name.lower()):
         if item.name == ".git":
             continue
         if item.is_dir():
@@ -269,7 +299,7 @@ def audit_root(target: Path) -> Dict[str, object]:
     }
 
 
-def inspect_file_list(target: Path, rel_paths: Sequence[str], max_file_bytes: int) -> Dict[str, object]:
+def inspect_file_list(repo_dir: Path, rel_paths: Sequence[str], max_file_bytes: int) -> Dict[str, object]:
     secrets: List[str] = []
     artifacts: List[str] = []
     large_files: List[Dict[str, object]] = []
@@ -279,7 +309,7 @@ def inspect_file_list(target: Path, rel_paths: Sequence[str], max_file_bytes: in
             secrets.append(rel)
         if is_artifact_path(rel):
             artifacts.append(rel)
-        full = target / rel
+        full = repo_dir / rel
         try:
             if full.is_file() and not full.is_symlink():
                 size = full.stat().st_size
@@ -301,10 +331,12 @@ def inspect_file_list(target: Path, rel_paths: Sequence[str], max_file_bytes: in
 
 
 def build_findings(
+    repo_dir: Path,
     gov: Dict[str, object],
     root_info: Dict[str, object],
     hygiene: Dict[str, object],
     max_file_mb: float,
+    workspace_audit: Optional[Dict[str, object]] = None,
 ) -> List[Dict[str, object]]:
     findings: List[Dict[str, object]] = []
 
@@ -317,6 +349,15 @@ def build_findings(
                 "paths": list(paths),
                 "suggestion": suggestion,
             })
+
+    if not str(repo_dir).isascii():
+        add(
+            "medium",
+            "NON_ASCII_MAIN_PATH",
+            "代码仓主干路径包含非 ASCII（中文等）字符",
+            [str(repo_dir)],
+            "建议将项目总目录移至纯英文路径下（旁支 01-docs/ 与 02-tasks/ 内部可自由用中文），规避构建链与脚本编码问题。",
+        )
 
     tracked = hygiene["tracked"]  # type: ignore[index]
     unignored = hygiene["unignored"]  # type: ignore[index]
@@ -334,23 +375,33 @@ def build_findings(
         "补齐 .gitignore 后用 git rm --cached 移出仓库追踪，保留本地文件不误删。")
     add("medium", "TRACKED_LARGE_FILES", f"Git 已追踪超过 {max_file_mb:g} MB 的较大文件", tracked_big,
         "确认是否为必须入仓的核心资产；非核心大文件建议移出仓库或改用外部存储/Release 附件。")
-    add("medium", "SUSPECT_ARCHIVE_DIRS", "根目录存在疑似回收站、备份或按版本复制的目录", root_info["suspect_archive_dirs"],  # type: ignore[arg-type]
+    add("medium", "SUSPECT_ARCHIVE_DIRS", "代码仓根目录存在疑似回收站、备份或按版本复制的目录", root_info["suspect_archive_dirs"],  # type: ignore[arg-type]
         "依托 Git 保存历史，确认无未备份资产后清理或移出仓库。")
-    add("medium", "ROOT_TEMP_FILES", "根目录散落临时或备份文件", temp_loose,
+    add("medium", "ROOT_TEMP_FILES", "代码仓根目录散落临时或备份文件", temp_loose,
         "移入 .tmp/（不进 Git）或在确认无用后删除。")
     add("medium", "MISSING_GITIGNORE_RULES", ".gitignore 缺少关键防误传规则", gov["missing_gitignore_rules"],  # type: ignore[arg-type]
         "通过 project-init --mode adopt 无损合并 .gitignore 或手动补齐。")
     if gov["agents_md_over_limit"]:
-        add("medium", "AGENTS_MD_OVER_LIMIT", f"AGENTS.md 行数偏长（{gov['agents_md_lines']} 行，建议 ≤ 80 行）", ["AGENTS.md"],
-            "把详细操作说明挪到 README.md 或专题规格，保持 AGENTS.md 只留常驻精简规则。")
-    add("low", "MISSING_GOVERNANCE", "尚未补齐标准治理骨架文件", gov["missing_items"],  # type: ignore[arg-type]
+        add("medium", "AGENTS_MD_OVER_LIMIT", f"代码仓 AGENTS.md 行数偏长（{gov['agents_md_lines']} 行，建议 ≤ 80 行）", ["AGENTS.md"],
+            "把详细操作说明挪到 README.md 或 01-docs/ 手册，保持 AGENTS.md 只留常驻精简规则。")
+
+    if workspace_audit:
+        add("low", "MISSING_WORKSPACE_ITEMS", "外层工作区缺少标准目录或手册文件", workspace_audit["missing_workspace_items"],  # type: ignore[arg-type]
+            "确认后运行 project-init --mode adopt 无损补齐外层工作区文件。")
+        if workspace_audit["outer_agents_over_limit"]:
+            add("medium", "OUTER_AGENTS_OVER_LIMIT", f"外层 AGENTS.md 行数偏长（{workspace_audit['outer_agents_lines']} 行，建议 ≤ 80 行）", ["AGENTS.md"],
+                "详细说明归入 01-docs/00-目录说明与协作手册.md，保持外层 AGENTS.md 精简。")
+        add("low", "UNEXPECTED_OUTER_ENTRIES", "外层工作区根目录存在未归类的杂项条目", workspace_audit["unexpected_outer_entries"],  # type: ignore[arg-type]
+            "长期资料移入 01-docs/，过程任务移入 02-tasks/，业务代码移入 03-repo/。")
+
+    add("low", "MISSING_GOVERNANCE", "代码仓尚未补齐标准治理骨架文件", gov["missing_items"],  # type: ignore[arg-type]
         "确认后运行 project-init --mode adopt 无损补齐。")
-    add("low", "ROOT_LOOSE_DOCS", "根目录存在未归类文档文件", loose_docs,
-        "区分用途：有效规格归入 openspec/specs/，进行中方案放 openspec/changes/<任务名>/，一次性草稿放 .tmp/。")
-    add("low", "UNIGNORED_ARTIFACTS", "工作区存在未被忽略的缓存/临时文件", unignored["artifacts"],
+    add("low", "ROOT_LOOSE_DOCS", "代码仓根目录存在未归类文档文件", loose_docs,
+        "长期资料归入 01-docs/，任务过程归入 02-tasks/，有效系统规格归入 openspec/specs/。")
+    add("low", "UNIGNORED_ARTIFACTS", "代码仓存在未被忽略的缓存/临时文件", unignored["artifacts"],
         "补齐 .gitignore 防止后续误提交到 GitHub。")
-    add("low", "UNIGNORED_LARGE_FILES", f"工作区存在未被忽略且超过 {max_file_mb:g} MB 的文件", unignored_big,
-        "如不需要上传 GitHub，请移入 .tmp/ 或加入 .gitignore。")
+    add("low", "UNIGNORED_LARGE_FILES", f"代码仓存在未被忽略且超过 {max_file_mb:g} MB 的文件", unignored_big,
+        "如不需要上传 GitHub，请移入 01-docs/、.tmp/ 或加入 .gitignore。")
 
     return findings
 
@@ -360,34 +411,40 @@ def audit_project(target: Path, max_file_mb: float) -> Tuple[int, Dict[str, obje
     if not resolved.exists() or not resolved.is_dir():
         return 1, {"status": "ERROR", "error": f"目标目录不存在或不是目录：{resolved}"}
 
+    is_workspace = (resolved / "03-repo").is_dir()
+    repo_dir = (resolved / "03-repo") if is_workspace else resolved
+    workspace_audit = audit_workspace_outer(resolved) if is_workspace else None
+
     max_file_bytes = int(max_file_mb * 1024 * 1024)
-    gov = audit_governance(resolved)
-    root_info = audit_root(resolved)
+    gov = audit_governance(repo_dir)
+    root_info = audit_root(repo_dir)
 
     if gov["has_git"]:
-        tracked_list = git_tracked_files(resolved)
-        unignored_list = git_untracked_unignored_files(resolved)
+        tracked_list = git_tracked_files(repo_dir)
+        unignored_list = git_untracked_unignored_files(repo_dir)
     else:
         tracked_list = []
-        unignored_list = walk_non_git_files(resolved)
+        unignored_list = walk_non_git_files(repo_dir)
 
     hygiene = {
         "git_mode": "git" if gov["has_git"] else "non-git-walk",
         "tracked_count": len(tracked_list),
-        "tracked": inspect_file_list(resolved, tracked_list, max_file_bytes),
-        "unignored": inspect_file_list(resolved, unignored_list, max_file_bytes),
+        "tracked": inspect_file_list(repo_dir, tracked_list, max_file_bytes),
+        "unignored": inspect_file_list(repo_dir, unignored_list, max_file_bytes),
     }
 
-    findings = build_findings(gov, root_info, hygiene, max_file_mb)
+    findings = build_findings(repo_dir, gov, root_info, hygiene, max_file_mb, workspace_audit)
     counts = {
         "high": sum(1 for f in findings if f["severity"] == "high"),
         "medium": sum(1 for f in findings if f["severity"] == "medium"),
         "low": sum(1 for f in findings if f["severity"] == "low"),
     }
 
-    return 0, {
+    payload: Dict[str, object] = {
         "status": "OK",
+        "structure": "workspace" if is_workspace else "single-repo",
         "target": str(resolved),
+        "repo_dir": str(repo_dir),
         "max_file_mb": max_file_mb,
         "summary": counts,
         "governance": gov,
@@ -395,6 +452,9 @@ def audit_project(target: Path, max_file_mb: float) -> Tuple[int, Dict[str, obje
         "github_hygiene": hygiene,
         "findings": findings,
     }
+    if workspace_audit is not None:
+        payload["workspace_audit"] = workspace_audit
+    return 0, payload
 
 
 def format_human(payload: Dict[str, object]) -> str:
@@ -404,6 +464,7 @@ def format_human(payload: Dict[str, object]) -> str:
     summary = payload["summary"]  # type: ignore[index]
     lines = [
         f"结构体检完成（只读，未修改任何文件）：{payload['target']}",
+        f"- 识别形态：{payload['structure']}（代码仓：{payload['repo_dir']}）",
         f"- 风险统计：高风险 {summary['high']} / 中风险 {summary['medium']} / 低风险建议 {summary['low']}",
     ]
 
@@ -427,15 +488,10 @@ def format_human(payload: Dict[str, object]) -> str:
 
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        description="只读扫描项目目录结构与 GitHub 仓库卫生，输出客观体检报告。"
+        description="只读扫描项目工作区与 GitHub 仓库卫生，输出客观体检报告。"
     )
-    parser.add_argument("target", help="目标项目目录路径")
-    parser.add_argument(
-        "--max-file-mb",
-        type=float,
-        default=1.0,
-        help="大文件提醒阈值（单位 MB，默认 1.0）",
-    )
+    parser.add_argument("target", help="目标项目工作区或代码仓目录路径")
+    parser.add_argument("--max-file-mb", type=float, default=1.0, help="大文件提醒阈值（单位 MB，默认 1.0）")
     parser.add_argument("--json", action="store_true", help="输出结构化 JSON")
     args = parser.parse_args(argv)
 
